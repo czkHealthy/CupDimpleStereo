@@ -1,0 +1,40 @@
+# ---- Visual Studio / MSBuild ----
+[Bb]in/
+[Oo]bj/
+.vs/
+packages/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.pdb
+*.exe
+*.dll
+
+# ---- 运行时配置与标定数据（可能含现场信息） ----
+/config.xml
+/calib.yml
+/mono.yml
+/handeye.yml
+/handeye.yml.bak
+/handeye_poses.yml
+/handeye_poses.yml.bak
+/CalibImages/
+/HandEyeImages/
+*.bmp
+*.rar
+
+# ---- 本地临时文件 ----
+*.log
+*.tmp
+*.temp
+*.bak
+publish/
+artifacts/
+
+# ---- 保留文档/模板 ----
+!验证/*.md
+!验证/*.csv
+!验证/*.txt
+!验证/*.png
+!libs/README.md
