@@ -32,9 +32,7 @@ packages/
 publish/
 artifacts/
 
-# ---- 保留文档/模板 ----
-!验证/*.md
-!验证/*.csv
-!验证/*.txt
-!验证/*.png
-!libs/README.md
+# ---- 内部资料，不提交 ----
+/验证/
+/PUBLISHING.md
+/libs/README.md
