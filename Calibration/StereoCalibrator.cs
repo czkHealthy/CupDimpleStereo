@@ -14,11 +14,25 @@ namespace CupDimpleStereo
         public Mat K1, D1, K2, D2;              // 左右内参/畸变
         public Mat R, T;                        // 双相机外参(右相对左)
         public Mat Q;                           // 视差→三维坐标矩阵
+        public Mat R1, R2, P1, P2;              // 双目校正旋转/投影矩阵
         public Mat MapL1, MapL2, MapR1, MapR2;  // 立体校正映射
 
         public bool IsReady
         {
             get { return Loaded && Q != null && !Q.Empty() && MapL1 != null; }
+        }
+
+        public void DisposeRectify()
+        {
+            DisposeMat(ref Q);
+            DisposeMat(ref R1);
+            DisposeMat(ref R2);
+            DisposeMat(ref P1);
+            DisposeMat(ref P2);
+            DisposeMat(ref MapL1);
+            DisposeMat(ref MapL2);
+            DisposeMat(ref MapR1);
+            DisposeMat(ref MapR2);
         }
 
         public void Dispose()
@@ -29,11 +43,7 @@ namespace CupDimpleStereo
             DisposeMat(ref D2);
             DisposeMat(ref R);
             DisposeMat(ref T);
-            DisposeMat(ref Q);
-            DisposeMat(ref MapL1);
-            DisposeMat(ref MapL2);
-            DisposeMat(ref MapR1);
-            DisposeMat(ref MapR2);
+            DisposeRectify();
             Loaded = false;
         }
 
@@ -201,9 +211,10 @@ namespace CupDimpleStereo
             return rms;
         }
 
-        // ch: 立体校正:生成左右校正映射 + Q 矩阵
+        // ch: 立体校正:生成左右校正映射、校正旋转/投影矩阵和 Q 矩阵
         public static bool BuildRectifyMaps(StereoCalibData data)
         {
+            data.DisposeRectify();
             OutputArray oR1 = OutputArray.Create(new Mat());
             OutputArray oR2 = OutputArray.Create(new Mat());
             OutputArray oP1 = OutputArray.Create(new Mat());
@@ -216,20 +227,30 @@ namespace CupDimpleStereo
             Mat R2 = oR2.GetMat();
             Mat P1 = oP1.GetMat();
             Mat P2 = oP2.GetMat();
+            data.R1 = R1;
+            data.R2 = R2;
+            data.P1 = P1;
+            data.P2 = P2;
             data.Q = oQ.GetMat();
 
             OutputArray oMl1 = OutputArray.Create(new Mat());
             OutputArray oMl2 = OutputArray.Create(new Mat());
-            Cv2.InitUndistortRectifyMap(data.K1, data.D1, R1, P1, data.ImageSize, MatType.CV_16SC2, oMl1, oMl2);
+            using (Mat P1Rect = P1.ColRange(0, 3).Clone())
+            {
+                Cv2.InitUndistortRectifyMap(data.K1, data.D1, R1, P1Rect, data.ImageSize, MatType.CV_16SC2, oMl1, oMl2);
+            }
             data.MapL1 = oMl1.GetMat();
             data.MapL2 = oMl2.GetMat();
 
             OutputArray oMr1 = OutputArray.Create(new Mat());
             OutputArray oMr2 = OutputArray.Create(new Mat());
-            Cv2.InitUndistortRectifyMap(data.K2, data.D2, R2, P2, data.ImageSize, MatType.CV_16SC2, oMr1, oMr2);
+            using (Mat P2Rect = P2.ColRange(0, 3).Clone())
+            {
+                Cv2.InitUndistortRectifyMap(data.K2, data.D2, R2, P2Rect, data.ImageSize, MatType.CV_16SC2, oMr1, oMr2);
+            }
             data.MapR1 = oMr1.GetMat();
             data.MapR2 = oMr2.GetMat();
-            return data.Q != null && !data.Q.Empty();
+            return data.Q != null && !data.Q.Empty() && data.R1 != null && data.P1 != null;
         }
 
         // ch: 校正一幅图(左/右),返回新 Mat(调用方负责释放)
@@ -251,6 +272,99 @@ namespace CupDimpleStereo
             return dst;
         }
 
+        // ch: 把原始图像上的点校正到校正图坐标(像素)。
+        // R/P 必须来自同一次 StereoRectify。
+        public static Point2d RectifyPoint(Point2d raw, Mat K, Mat D, Mat R, Mat P)
+        {
+            if (K == null || K.Empty() || R == null || R.Empty() || P == null || P.Empty())
+            {
+                throw new ArgumentException("校正参数不完整");
+            }
+            using (Mat src = new Mat(1, 1, MatType.CV_64FC2))
+            using (Mat dst = new Mat())
+            using (Mat P3 = P.Cols == 4 ? P.ColRange(0, 3).Clone() : P.Clone())
+            {
+                src.Set<Vec2d>(0, 0, new Vec2d(raw.X, raw.Y));
+                Cv2.UndistortPoints(src, dst, K, D, R, P3);
+                Vec2d v = dst.Get<Vec2d>(0, 0);
+                return new Point2d(v.Item0, v.Item1);
+            }
+        }
+
+        // ch: 由左右原始图像像素点三角化,输出原始左相机坐标系下的三维点(mm)。
+        // 不依赖 Q 和校正图; 使用完整的 K/D/R/T, 任意相机安装方向均可。
+        public static bool TriangulatePoint(Point2d leftPixel, Point2d rightPixel,
+            StereoCalibData data, out Point3d point)
+        {
+            point = new Point3d();
+            if (data == null || data.K1 == null || data.K2 == null || data.R == null || data.T == null ||
+                data.K1.Empty() || data.K2.Empty() || data.R.Empty() || data.T.Empty())
+            {
+                return false;
+            }
+            using (Mat srcL = new Mat(1, 1, MatType.CV_64FC2))
+            using (Mat srcR = new Mat(1, 1, MatType.CV_64FC2))
+            using (Mat dstL = new Mat())
+            using (Mat dstR = new Mat())
+            {
+                srcL.Set<Vec2d>(0, 0, new Vec2d(leftPixel.X, leftPixel.Y));
+                srcR.Set<Vec2d>(0, 0, new Vec2d(rightPixel.X, rightPixel.Y));
+                // 不传 R/P 时输出归一化坐标, 与 P1=[I|0]、P2=[R|T] 匹配。
+                Cv2.UndistortPoints(srcL, dstL, data.K1, data.D1);
+                Cv2.UndistortPoints(srcR, dstR, data.K2, data.D2);
+                Vec2d l = dstL.Get<Vec2d>(0, 0);
+                Vec2d r = dstR.Get<Vec2d>(0, 0);
+
+                using (Mat P1 = new Mat(3, 4, MatType.CV_64FC1, Scalar.All(0)))
+                using (Mat P2 = new Mat(3, 4, MatType.CV_64FC1, Scalar.All(0)))
+                using (Mat ptsL = new Mat(2, 1, MatType.CV_64FC1))
+                using (Mat ptsR = new Mat(2, 1, MatType.CV_64FC1))
+                using (OutputArray out4D = OutputArray.Create(new Mat()))
+                {
+                    P1.Set<double>(0, 0, 1); P1.Set<double>(1, 1, 1); P1.Set<double>(2, 2, 1);
+                    double[,] R = MatToDouble2D(data.R);
+                    double[] T = MatToDouble1D(data.T);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        for (int j = 0; j < 3; j++) P2.Set<double>(i, j, R[i, j]);
+                        P2.Set<double>(i, 3, T[i]);
+                    }
+                    ptsL.Set<double>(0, 0, l.Item0); ptsL.Set<double>(1, 0, l.Item1);
+                    ptsR.Set<double>(0, 0, r.Item0); ptsR.Set<double>(1, 0, r.Item1);
+                    Cv2.TriangulatePoints(P1, P2, ptsL, ptsR, out4D);
+                    using (Mat X = out4D.GetMat())
+                    {
+                        double w = X.Get<double>(3, 0);
+                        if (Math.Abs(w) < 1e-12) return false;
+                        point = new Point3d(X.Get<double>(0, 0) / w, X.Get<double>(1, 0) / w, X.Get<double>(2, 0) / w);
+                    }
+                }
+                return !double.IsNaN(point.X) && !double.IsInfinity(point.X)
+                    && !double.IsNaN(point.Y) && !double.IsInfinity(point.Y)
+                    && !double.IsNaN(point.Z) && !double.IsInfinity(point.Z);
+            }
+        }
+
+        private static double[,] MatToDouble2D(Mat m)
+        {
+            double[,] a = new double[m.Rows, m.Cols];
+            for (int i = 0; i < m.Rows; i++)
+            {
+                for (int j = 0; j < m.Cols; j++) a[i, j] = m.Get<double>(i, j);
+            }
+            return a;
+        }
+
+        private static double[] MatToDouble1D(Mat m)
+        {
+            double[] a = new double[m.Rows * m.Cols];
+            for (int i = 0; i < m.Rows; i++)
+            {
+                for (int j = 0; j < m.Cols; j++) a[i * m.Cols + j] = m.Get<double>(i, j);
+            }
+            return a;
+        }
+
         // ch: 保存标定结果到 YAML 文件
         public static void Save(StereoCalibData data, string path)
         {
@@ -265,6 +379,11 @@ namespace CupDimpleStereo
                 fs.Write("R", data.R);
                 fs.Write("T", data.T);
                 fs.Write("Q", data.Q);
+                if (data.R1 != null && !data.R1.Empty()) fs.Write("R1", data.R1);
+                if (data.R2 != null && !data.R2.Empty()) fs.Write("R2", data.R2);
+                if (data.P1 != null && !data.P1.Empty()) fs.Write("P1", data.P1);
+                if (data.P2 != null && !data.P2.Empty()) fs.Write("P2", data.P2);
+                fs.Write("rectifyAlpha", -1.0);
             }
         }
 

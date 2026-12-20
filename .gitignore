@@ -21,6 +21,7 @@ packages/
 /handeye_poses.yml.bak
 /CalibImages/
 /HandEyeImages/
+/RectifiedImages/
 *.bmp
 *.rar
 

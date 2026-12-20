@@ -43,6 +43,9 @@ namespace CupDimpleStereo
         private Button m_btnCapL, m_btnCapR, m_btnCapPair, m_btnClearCalib;
         private Label m_lblCalibCount;
         private Button m_btnMonoL, m_btnMonoR, m_btnStereo, m_btnSaveCalib, m_btnLoadCalib, m_btnSaveMonoCalib, m_btnLoadMonoCalib;
+        private Button m_btnExportRect, m_btnTriangulate;
+        private NumericUpDown m_numTriLx, m_numTriLy, m_numTriRx, m_numTriRy;
+        private Label m_lblTri;
         private Label m_lblCalibStatus;
 
         // 日志
@@ -188,6 +191,18 @@ namespace CupDimpleStereo
             get
             {
                 string dir = Path.Combine(BaseDir, m_cfg.CalibImageDir);
+                if (!Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                return dir;
+            }
+        }
+        private string RectifiedImageDir
+        {
+            get
+            {
+                string dir = Path.Combine(BaseDir, "RectifiedImages");
                 if (!Directory.Exists(dir))
                 {
                     Directory.CreateDirectory(dir);
@@ -374,6 +389,20 @@ namespace CupDimpleStereo
             m_btnLoadMonoCalib = ActionButton("加载单目内参",delegate { LoadMonoCalib(); });
             Full(t, Strip(m_btnSaveMonoCalib,m_btnLoadMonoCalib),44);
             Full(t, Strip(m_btnSaveCalib,m_btnLoadCalib),44);
+            m_btnExportRect = ActionButton("导出校正图（保存到 RectifiedImages）", OnExportRectified);
+            Full(t, m_btnExportRect, 44);
+            Full(t, Caption("04     点三角化（原始图 → 原始左相机坐标）", Accent), 40);
+            m_numTriLx = MakeNumeric(-10000, 100000, 1, 3);
+            m_numTriLy = MakeNumeric(-10000, 100000, 1, 3);
+            m_numTriRx = MakeNumeric(-10000, 100000, 1, 3);
+            m_numTriRy = MakeNumeric(-10000, 100000, 1, 3);
+            AddRow(t, "左图像素 X / Y", Strip(m_numTriLx, m_numTriLy));
+            AddRow(t, "右图像素 X / Y", Strip(m_numTriRx, m_numTriRy));
+            m_btnTriangulate = ActionButton("三角化到左相机", OnTriangulate);
+            Full(t, m_btnTriangulate, 44);
+            m_lblTri = Caption("等待输入左右像素；输出单位为 mm", Muted);
+            Full(t, m_lblTri, 58);
+            Full(t, Caption("输入左右原始图像上的同一像素点，使用完整 K/D/R/T 三角化，不依赖 Q 或校正图。", Muted), 58);
             Full(t, Caption("建议每侧至少 12 张单图、12 对同步图。让棋盘覆盖视野的不同区域，并改变倾斜方向。",Muted),58);
             page.Controls.Add(t);
             return page;
@@ -1056,6 +1085,150 @@ namespace CupDimpleStereo
             mono.Dispose();
             Log("单目内参已加载: " + MonoCalibPath);
             UpdateCalibStatus();
+        }
+
+        // ch: 导出当前双目预览或首对双目标定图的校正结果, 并检查垂直视差。
+        private async void OnExportRectified(object sender, EventArgs e)
+        {
+            if (m_calib == null || !m_calib.IsReady)
+            {
+                Log("请先完成双目标定, 再导出校正图");
+                return;
+            }
+            BeginWork("正在导出校正图…");
+            Mat left = null, right = null, rectL = null, rectR = null;
+            try
+            {
+                if (m_cam.Left.Opened && m_cam.Right.Opened)
+                {
+                    left = m_cam.Left.GetMat();
+                    right = m_cam.Right.GetMat();
+                }
+                if (left == null || right == null)
+                {
+                    if (left != null) { left.Dispose(); left = null; }
+                    if (right != null) { right.Dispose(); right = null; }
+                    LoadFirstCalibPair(out left, out right);
+                }
+                if (left == null || right == null)
+                {
+                    throw new IOException("没有可用的双目图像: 请打开左右相机, 或在 CalibImages 中准备 calibPairL/R_*.bmp");
+                }
+                if (left.Width != m_calib.ImageSize.Width || left.Height != m_calib.ImageSize.Height ||
+                    right.Width != m_calib.ImageSize.Width || right.Height != m_calib.ImageSize.Height)
+                {
+                    throw new InvalidDataException(string.Format(
+                        "图像尺寸与标定不一致: 当前 {0}x{1}, 标定 {2}x{3}",
+                        left.Width, left.Height, m_calib.ImageSize.Width, m_calib.ImageSize.Height));
+                }
+                await Task.Run(delegate
+                {
+                    rectL = StereoCalibrator.Rectify(left, true, m_calib);
+                    rectR = StereoCalibrator.Rectify(right, false, m_calib);
+                });
+                if (rectL == null || rectR == null) throw new IOException("校正失败, 请检查标定数据");
+
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+                string pathL = Path.Combine(RectifiedImageDir, "rectL_" + stamp + ".bmp");
+                string pathR = Path.Combine(RectifiedImageDir, "rectR_" + stamp + ".bmp");
+                if (!Cv2.ImWrite(pathL, rectL)) throw new IOException("左校正图写入失败");
+                if (!Cv2.ImWrite(pathR, rectR)) throw new IOException("右校正图写入失败");
+
+                string check = CheckRectifiedPair(rectL, rectR);
+                Log("校正图已导出: " + pathL + "  /  " + pathR);
+                Log(check);
+            }
+            catch (Exception ex) { Log("导出校正图失败  " + ex.Message); }
+            finally
+            {
+                if (rectL != null) rectL.Dispose();
+                if (rectR != null) rectR.Dispose();
+                if (left != null) left.Dispose();
+                if (right != null) right.Dispose();
+                EndWork();
+            }
+        }
+
+        private void LoadFirstCalibPair(out Mat left, out Mat right)
+        {
+            left = null; right = null;
+            string[] files = Directory.GetFiles(CalibImageDir, "calibPairL_*.bmp");
+            Array.Sort(files);
+            foreach (string f in files)
+            {
+                string r = Path.Combine(Path.GetDirectoryName(f),
+                    Path.GetFileName(f).Replace("calibPairL_", "calibPairR_"));
+                if (!File.Exists(r)) continue;
+                Mat l = Cv2.ImRead(f, ImreadModes.Grayscale);
+                Mat rr = Cv2.ImRead(r, ImreadModes.Grayscale);
+                if (l.Empty() || rr.Empty())
+                {
+                    l.Dispose(); rr.Dispose();
+                    continue;
+                }
+                left = l; right = rr;
+                return;
+            }
+        }
+
+        // ch: 用棋盘角点检查校正后的垂直视差(应接近 0)和水平视差。
+        private string CheckRectifiedPair(Mat rectL, Mat rectR)
+        {
+            int cols = (int)m_numBoardCols.Value;
+            int rows = (int)m_numBoardRows.Value;
+            Mat grayL = FrameConverter.ToGray(rectL);
+            Mat grayR = FrameConverter.ToGray(rectR);
+            try
+            {
+                Point2f[] cL, cR;
+                if (!StereoCalibrator.FindBoard(grayL, cols, rows, out cL) ||
+                    !StereoCalibrator.FindBoard(grayR, cols, rows, out cR))
+                {
+                    return "校正检查: 当前图未找到完整棋盘格, 已跳过垂直视差检查";
+                }
+                double sumV = 0, sumV2 = 0, sumU = 0;
+                int n = Math.Min(cL.Length, cR.Length);
+                for (int i = 0; i < n; i++)
+                {
+                    double dv = cL[i].Y - cR[i].Y;
+                    double du = cL[i].X - cR[i].X;
+                    sumV += dv; sumV2 += dv * dv; sumU += du;
+                }
+                double meanV = sumV / n;
+                double rmsV = Math.Sqrt(sumV2 / n);
+                double meanU = sumU / n;
+                return string.Format(
+                    "校正检查: 垂直视差 RMS={0:F3} px, 平均={1:F3} px; 水平视差平均={2:F3} px",
+                    rmsV, meanV, meanU);
+            }
+            finally
+            {
+                if (grayL != rectL) grayL.Dispose();
+                if (grayR != rectR) grayR.Dispose();
+            }
+        }
+
+        private void OnTriangulate(object sender, EventArgs e)
+        {
+            if (m_calib == null || m_calib.R == null || m_calib.T == null ||
+                m_calib.K1 == null || m_calib.K2 == null)
+            {
+                m_lblTri.Text = "请先完成双目标定";
+                Log("三角化失败: 缺少双目标定参数");
+                return;
+            }
+            Point2d l = new Point2d((double)m_numTriLx.Value, (double)m_numTriLy.Value);
+            Point2d r = new Point2d((double)m_numTriRx.Value, (double)m_numTriRy.Value);
+            Point3d p;
+            if (!StereoCalibrator.TriangulatePoint(l, r, m_calib, out p))
+            {
+                m_lblTri.Text = "三角化失败, 请检查左右像素和标定参数";
+                Log("三角化失败: 请检查左右像素和标定参数");
+                return;
+            }
+            string text = string.Format("左相机坐标: X={0:F6}  Y={1:F6}  Z={2:F6} mm", p.X, p.Y, p.Z);
+            m_lblTri.Text = text;
+            Log(text);
         }
 
         private void UpdateCalibStatus()
