@@ -1,6 +1,6 @@
 ﻿# CupDimpleStereo · 相机与手眼标定
 
-基于 C#、WinForms、.NET Framework 4.8、海康机器人 MVS SDK 和 OpenCvSharp 的桌面标定工具。工程名与可执行文件名沿用 `CupDimpleStereo`。
+本仓库是一个以 MIT License 开源的桌面标定工具，面向工业视觉开发者、机器人集成人员和实验室使用者。程序基于 C#、WinForms、.NET Framework 4.8、海康机器人 MVS SDK 和 OpenCvSharp，工程名与可执行文件名沿用 `CupDimpleStereo`。
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-0b6e6e)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.8-512bd4)
@@ -98,6 +98,12 @@
 - 海康 MVS SDK 的 `MvCameraControl.Net.dll` 属于厂商商业 SDK，本仓库不包含，请自行安装 MVS 并遵守其许可。
 - 程序对机器人只发送 `@C2&` 只读查询；仍须遵守现场安全规程。
 
+## 反馈与贡献
+
+- 使用问题、缺陷复现和功能建议请提交 GitHub Issues。
+- 欢迎提交 Pull Request；请保持现有代码风格，并在提交前运行 `--selftest`。
+- 请勿在 Issue、PR 或截图中上传客户工件、现场布局、真实序列号、标定数据或访问令牌。
+
 ## 许可
 
-本项目采用 **MIT License** 开源，详见 [LICENSE](LICENSE)。你可以自由使用、修改、分发，但需保留版权声明和许可声明。第三方组件遵循各自许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目采用 **MIT License** 开源，详见 [LICENSE](LICENSE)。允许自由使用、修改、分发，但需保留版权声明和许可声明。第三方组件遵循各自许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
