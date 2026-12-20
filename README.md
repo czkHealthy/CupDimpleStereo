@@ -5,6 +5,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-0b6e6e)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.8-512bd4)
 ![OpenCvSharp](https://img.shields.io/badge/OpenCvSharp-4.13.0-5c3ee8)
+![License](https://img.shields.io/badge/license-MIT-green)
 
 > 本工具用于标定，不是产线运行程序；不控制机器人运动。手眼模式只读取钱江控制器当前直角坐标位姿（`@C2&`），不发送运动指令。
 
@@ -65,8 +66,9 @@
 │  ├─ StereoCalibrator.cs
 │  ├─ HandEyeCalibrator.cs
 │  └─ HandEyePrecision.cs
-├─ libs/                        # 第三方 DLL（公开仓库默认不含）
+├─ libs/                        # 第三方 DLL（本仓库默认不含二进制）
 ├─ 使用说明.md
+├─ LICENSE
 ├─ restore-libs.ps1
 └─ build.cmd
 ```
@@ -92,10 +94,10 @@
 
 ## 数据与安全
 
-- 标定/YAML 文件通常包含现场相机序列号、工具偏移、机器人 IP 和工件布局，公开前请脱敏。
-- 海康 MVS SDK 的 `MvCameraControl.Net.dll` 属于厂商商业 SDK，公开仓库默认不包含，请自行安装 MVS 并遵守其许可。
+- 标定/YAML 文件通常包含现场相机序列号、工具偏移、机器人 IP 和工件布局；这些文件不提交到仓库，如需分享请先脱敏。
+- 海康 MVS SDK 的 `MvCameraControl.Net.dll` 属于厂商商业 SDK，本仓库不包含，请自行安装 MVS 并遵守其许可。
 - 程序对机器人只发送 `@C2&` 只读查询；仍须遵守现场安全规程。
 
 ## 许可
 
-如果仓库根目录没有 `LICENSE`，代码默认“保留所有权利”。第三方组件遵循各自许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。正式开源前请补充许可证。
+本项目采用 **MIT License** 开源，详见 [LICENSE](LICENSE)。你可以自由使用、修改、分发，但需保留版权声明和许可声明。第三方组件遵循各自许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
