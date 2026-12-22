@@ -400,20 +400,25 @@ namespace CupDimpleStereo
                 {
                     if (grayL[i].Size() != imageSize)
                         throw new InvalidDataException("左右/不同组图像尺寸不一致");
-                    Point2f[] cL, cRRaw;
-                    if (!FindBoardAccuracy(grayL[i], cols, rows, out cL) ||
-                        !FindBoardAccuracy(grayR[i], cols, rows, out cRRaw))
+                    Point2f[] cL, cR;
+                    using (Mat rotated = new Mat())
                     {
-                        continue;
+                        Cv2.Rotate(grayR[i], rotated, RotateFlags.Rotate180);
+                        if (!FindBoardAccuracy(grayL[i], cols, rows, out cL) ||
+                            !FindBoardAccuracy(rotated, cols, rows, out cR))
+                        {
+                            continue;
+                        }
                     }
-                    // 在原始右图上检测，再把角点坐标映射到旋转 180° 后的右图。
-                    // 保持与普通双目标定一致的左右角点顺序，避免旋转后按 Y 坐标翻转造成错配。
-                    int rw = grayR[i].Cols;
-                    int rh = grayR[i].Rows;
-                    Point2f[] cR = new Point2f[cRRaw.Length];
-                    for (int k = 0; k < cRRaw.Length; k++)
+                    // 旋转 180° 后左右图棋盘格朝向应基本一致。用首尾角点对角线方向
+                    // 判断角点顺序是否被检测器反向，比只看 Y 坐标更稳定（棋盘倾斜时也适用）。
+                    double ldx = cL[cL.Length - 1].X - cL[0].X;
+                    double ldy = cL[cL.Length - 1].Y - cL[0].Y;
+                    double rdx = cR[cR.Length - 1].X - cR[0].X;
+                    double rdy = cR[cR.Length - 1].Y - cR[0].Y;
+                    if (ldx * rdx + ldy * rdy < 0)
                     {
-                        cR[k] = new Point2f((rw - 1) - cRRaw[k].X, (rh - 1) - cRRaw[k].Y);
+                        Array.Reverse(cR);
                     }
                     objPoints.Add(BuildObjectPoints(cols, rows, squareMm));
                     imgL.Add(CornersToMat(cL));
@@ -575,7 +580,8 @@ namespace CupDimpleStereo
             double[,] p = new double[3, 4];
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++) p[i, j] = k[i, j];
-            p[0, 3] = tx;
+            // 视觉约定: P2 = K @ [I | (tx, 0, 0)^T]，第 4 列是 K 乘 tx，不是 tx 本身。
+            p[0, 3] = k[0, 0] * tx;
             return p;
         }
 
