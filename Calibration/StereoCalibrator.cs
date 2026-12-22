@@ -400,15 +400,20 @@ namespace CupDimpleStereo
                 {
                     if (grayL[i].Size() != imageSize)
                         throw new InvalidDataException("左右/不同组图像尺寸不一致");
-                    Point2f[] cL, cR;
-                    using (Mat rotated = new Mat())
+                    Point2f[] cL, cRRaw;
+                    if (!FindBoardAccuracy(grayL[i], cols, rows, out cL) ||
+                        !FindBoardAccuracy(grayR[i], cols, rows, out cRRaw))
                     {
-                        Cv2.Rotate(grayR[i], rotated, RotateFlags.Rotate180);
-                        if (!FindBoardAccuracy(grayL[i], cols, rows, out cL) ||
-                            !FindBoardAccuracy(rotated, cols, rows, out cR))
-                        {
-                            continue;
-                        }
+                        continue;
+                    }
+                    // 在原始右图上检测，再把角点坐标映射到旋转 180° 后的右图。
+                    // 保持与普通双目标定一致的左右角点顺序，避免旋转后按 Y 坐标翻转造成错配。
+                    int rw = grayR[i].Cols;
+                    int rh = grayR[i].Rows;
+                    Point2f[] cR = new Point2f[cRRaw.Length];
+                    for (int k = 0; k < cRRaw.Length; k++)
+                    {
+                        cR[k] = new Point2f((rw - 1) - cRRaw[k].X, (rh - 1) - cRRaw[k].Y);
                     }
                     objPoints.Add(BuildObjectPoints(cols, rows, squareMm));
                     imgL.Add(CornersToMat(cL));
@@ -495,6 +500,16 @@ namespace CupDimpleStereo
                     };
                 }
 
+                double p1Focal = p1[0, 0];
+                double k1Focal = K1.Get<double>(0, 0);
+                if (double.IsNaN(p1Focal) || double.IsInfinity(p1Focal) || p1Focal <= 0 ||
+                    k1Focal <= 0 || p1Focal < k1Focal * 0.3 || p1Focal > k1Focal * 3.0)
+                {
+                    throw new InvalidDataException(string.Format(
+                        "视觉校正投影异常: P1 焦距={0:F1} px, K1 焦距={1:F1} px，标定图片或棋盘格参数可能不合适，未生成 NPZ",
+                        p1Focal, k1Focal));
+                }
+
                 WriteVisionNpz(path,
                     MatToDouble2D(K1), MatToDouble2D(D1),
                     MatToDouble2D(K2), MatToDouble2D(D2),
@@ -531,7 +546,6 @@ namespace CupDimpleStereo
             bool ok = Cv2.FindChessboardCornersSB(gray, new Size(cols, rows), out found,
                 ChessboardFlags.NormalizeImage | ChessboardFlags.Accuracy);
             if (!ok || found == null || found.Length != cols * rows) return false;
-            if (found[0].Y > found[found.Length - 1].Y) Array.Reverse(found);
             corners = found;
             return true;
         }
