@@ -19,7 +19,7 @@ if not exist %OUT% mkdir %OUT%
 
 %CSC% %FLAGS% -out:%OUT%\CupDimpleStereo.exe ^
  -r:System.dll -r:System.Core.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll ^
- -r:System.Data.dll -r:System.Xml.dll -r:netstandard.dll ^
+ -r:System.Data.dll -r:System.Xml.dll -r:System.IO.Compression.dll -r:netstandard.dll ^
  -r:libs\OpenCvSharp.dll -r:libs\MvCameraControl.Net.dll ^
  AppConfig.cs Program.cs MainForm.cs Workspace.cs ^
  Camera\CameraManager.cs Imaging\FrameConverter.cs Robot\QjRobotClient.cs ^

@@ -43,7 +43,7 @@ namespace CupDimpleStereo
         private Button m_btnCapL, m_btnCapR, m_btnCapPair, m_btnClearCalib;
         private Label m_lblCalibCount;
         private Button m_btnMonoL, m_btnMonoR, m_btnStereo, m_btnSaveCalib, m_btnLoadCalib, m_btnSaveMonoCalib, m_btnLoadMonoCalib;
-        private Button m_btnExportRect, m_btnTriangulate;
+        private Button m_btnExportRect, m_btnTriangulate, m_btnVisionNpz;
         private NumericUpDown m_numTriLx, m_numTriLy, m_numTriRx, m_numTriRy;
         private Label m_lblTri;
         private Label m_lblCalibStatus;
@@ -391,6 +391,8 @@ namespace CupDimpleStereo
             Full(t, Strip(m_btnSaveCalib,m_btnLoadCalib),44);
             m_btnExportRect = ActionButton("导出校正图（保存到 RectifiedImages）", OnExportRectified);
             Full(t, m_btnExportRect, 44);
+            m_btnVisionNpz = ActionButton("导出视觉 NPZ（stereo_*.npz）", OnExportVisionNpz);
+            Full(t, m_btnVisionNpz, 44);
             Full(t, Caption("04     点三角化（原始图 → 原始左相机坐标）", Accent), 40);
             m_numTriLx = MakeNumeric(-10000, 100000, 1, 3);
             m_numTriLy = MakeNumeric(-10000, 100000, 1, 3);
@@ -1205,6 +1207,65 @@ namespace CupDimpleStereo
             {
                 if (grayL != rectL) grayL.Dispose();
                 if (grayR != rectR) grayR.Dispose();
+            }
+        }
+
+        private async void OnExportVisionNpz(object sender, EventArgs e)
+        {
+            using (SaveFileDialog dialog = new SaveFileDialog())
+            {
+                dialog.Filter = "NumPy NPZ (*.npz)|*.npz";
+                dialog.FileName = "stereo.npz";
+                dialog.Title = "导出视觉双目标定 NPZ";
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+                string path = dialog.FileName;
+                int cols = (int)m_numBoardCols.Value;
+                int rows = (int)m_numBoardRows.Value;
+                float square = (float)m_numBoardSquare.Value;
+                BeginWork("正在按视觉约定重新标定…");
+                List<Mat> left = new List<Mat>();
+                List<Mat> right = new List<Mat>();
+                try
+                {
+                    await Task.Run(delegate
+                    {
+                        string[] files = Directory.GetFiles(CalibImageDir, "calibPairL_*.bmp");
+                        if (files.Length == 0)
+                            files = Directory.GetFiles(CalibImageDir, "calibL_*.bmp");
+                        Array.Sort(files);
+                        foreach (string f in files)
+                        {
+                            string name = Path.GetFileName(f);
+                            string otherName = name.Replace("calibPairL_", "calibPairR_")
+                                .Replace("calibL_", "calibR_");
+                            string other = Path.Combine(Path.GetDirectoryName(f), otherName);
+                            if (!File.Exists(other)) continue;
+                            Mat l = Cv2.ImRead(f, ImreadModes.Grayscale);
+                            Mat r = Cv2.ImRead(other, ImreadModes.Grayscale);
+                            if (l.Empty() || r.Empty())
+                            {
+                                l.Dispose(); r.Dispose();
+                                continue;
+                            }
+                            left.Add(l);
+                            right.Add(r);
+                        }
+                        string info;
+                        StereoCalibrator.CalibrateVisionNpz(left, right, cols, rows, square, path, out info);
+                        Log(info);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Log("导出视觉 NPZ 失败  " + ex.Message);
+                }
+                finally
+                {
+                    foreach (Mat m in left) m.Dispose();
+                    foreach (Mat m in right) m.Dispose();
+                    EndWork();
+                }
             }
         }
 

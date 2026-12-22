@@ -1,5 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
 using OpenCvSharp;
 
 namespace CupDimpleStereo
@@ -363,6 +366,287 @@ namespace CupDimpleStereo
                 for (int j = 0; j < m.Cols; j++) a[i * m.Cols + j] = m.Get<double>(i, j);
             }
             return a;
+        }
+
+        // ch: 按视觉程序的约定重新标定并导出 NPZ:
+        // 1) 右图先旋转 180°; 2) StereoCalibrate 使用 UseIntrinsicGuess|FixK3;
+        // 3) StereoRectify alpha=0; 4) 基线竖直时把校正图旋转 90°。
+        // 该路径直接使用原始标定对, 能保证 R/T、K/D、R1/P1、Q 与视觉程序一致。
+        public static void CalibrateVisionNpz(List<Mat> grayL, List<Mat> grayR,
+            int cols, int rows, float squareMm, string path, out string info)
+        {
+            if (grayL == null || grayR == null || grayL.Count != grayR.Count ||
+                grayL.Count < 8)
+            {
+                throw new InvalidDataException("视觉标定至少需要 8 对图像");
+            }
+            Size imageSize = grayL[0].Size();
+            List<Mat> objPoints = new List<Mat>();
+            List<Mat> imgL = new List<Mat>();
+            List<Mat> imgR = new List<Mat>();
+            Mat K1 = new Mat(3, 3, MatType.CV_64FC1, Scalar.All(0));
+            Mat D1 = new Mat(1, 5, MatType.CV_64FC1, Scalar.All(0));
+            Mat K2 = new Mat(3, 3, MatType.CV_64FC1, Scalar.All(0));
+            Mat D2 = new Mat(1, 5, MatType.CV_64FC1, Scalar.All(0));
+            Mat R = new Mat(3, 3, MatType.CV_64FC1, Scalar.All(0));
+            Mat T = new Mat(3, 1, MatType.CV_64FC1, Scalar.All(0));
+            Mat E = new Mat();
+            Mat F = new Mat();
+            Mat[] rvecs, tvecs;
+            double stereoRms = -1;
+            try
+            {
+                for (int i = 0; i < grayL.Count; i++)
+                {
+                    if (grayL[i].Size() != imageSize)
+                        throw new InvalidDataException("左右/不同组图像尺寸不一致");
+                    Point2f[] cL, cR;
+                    using (Mat rotated = new Mat())
+                    {
+                        Cv2.Rotate(grayR[i], rotated, RotateFlags.Rotate180);
+                        if (!FindBoardAccuracy(grayL[i], cols, rows, out cL) ||
+                            !FindBoardAccuracy(rotated, cols, rows, out cR))
+                        {
+                            continue;
+                        }
+                    }
+                    objPoints.Add(BuildObjectPoints(cols, rows, squareMm));
+                    imgL.Add(CornersToMat(cL));
+                    imgR.Add(CornersToMat(cR));
+                }
+                if (objPoints.Count < 8)
+                    throw new InvalidDataException("视觉标定有效图像对不足 8 对");
+
+                TermCriteria criteria = new TermCriteria(
+                    CriteriaTypes.Eps | CriteriaTypes.MaxIter, 150, 1e-7);
+                Cv2.CalibrateCamera(objPoints, imgL, imageSize, K1, D1,
+                    out rvecs, out tvecs, CalibrationFlags.None, new TermCriteria?(criteria));
+                DisposeArray(rvecs); DisposeArray(tvecs);
+                Cv2.CalibrateCamera(objPoints, imgR, imageSize, K2, D2,
+                    out rvecs, out tvecs, CalibrationFlags.None, new TermCriteria?(criteria));
+                DisposeArray(rvecs); DisposeArray(tvecs);
+
+                stereoRms = Cv2.StereoCalibrate(objPoints, imgL, imgR, K1, D1, K2, D2, imageSize,
+                    R, T, E, F,
+                    CalibrationFlags.UseIntrinsicGuess | CalibrationFlags.FixK3,
+                    new TermCriteria?(criteria));
+                if (double.IsNaN(stereoRms) || double.IsInfinity(stereoRms) || stereoRms > 2.0)
+                {
+                    throw new InvalidDataException(string.Format(
+                        "双目重投影 RMS={0:F3} px，超过视觉验收阈值 2 px，未生成 NPZ", stereoRms));
+                }
+
+                double[,] r1, r2, p1, p2, q;
+                using (OutputArray oR1 = OutputArray.Create(new Mat()))
+                using (OutputArray oR2 = OutputArray.Create(new Mat()))
+                using (OutputArray oP1 = OutputArray.Create(new Mat()))
+                using (OutputArray oP2 = OutputArray.Create(new Mat()))
+                using (OutputArray oQ = OutputArray.Create(new Mat()))
+                {
+                    Cv2.StereoRectify(K1, D1, K2, D2, imageSize, R, T,
+                        oR1, oR2, oP1, oP2, oQ,
+                        StereoRectificationFlags.None, 0.0, new Size?());
+                    r1 = MatToDouble2D(oR1.GetMat());
+                    r2 = MatToDouble2D(oR2.GetMat());
+                    p1 = MatToDouble2D(oP1.GetMat());
+                    p2 = MatToDouble2D(oP2.GetMat());
+                    q = MatToDouble2D(oQ.GetMat());
+                }
+
+                int width = imageSize.Width;
+                int height = imageSize.Height;
+                int rectWidth = width, rectHeight = height;
+                int rectifiedRotation = 0;
+                if (Math.Abs(p2[1, 3]) > Math.Abs(p2[0, 3]))
+                {
+                    rectWidth = height;
+                    rectHeight = width;
+                    rectifiedRotation = 270;
+                    double[,] turn = new double[3, 3] { { 0, -1, 0 }, { 1, 0, 0 }, { 0, 0, 1 } };
+                    double focal = p1[0, 0];
+                    if (!(focal > 0))
+                        throw new InvalidDataException("视觉校正的焦距无效");
+                    double cx = height - 1 - p1[1, 2];
+                    double cy = p1[0, 2];
+                    double tx = -p2[1, 3] / focal;
+                    if (tx > 0)
+                    {
+                        turn = Transpose3(turn);
+                        cx = p1[1, 2];
+                        cy = width - 1 - p1[0, 2];
+                        tx = -tx;
+                    }
+                    if (Math.Abs(tx) < 1e-12 || double.IsNaN(tx) || double.IsInfinity(tx))
+                        throw new InvalidDataException("视觉校正的基线无效");
+                    double[,] k = new double[3, 3] { { focal, 0, cx }, { 0, focal, cy }, { 0, 0, 1 } };
+                    r1 = MulMat3(turn, r1);
+                    r2 = MulMat3(turn, r2);
+                    p1 = ProjectionFromK(k, 0);
+                    p2 = ProjectionFromK(k, tx);
+                    q = new double[4, 4]
+                    {
+                        { 1, 0, 0, -cx },
+                        { 0, 1, 0, -cy },
+                        { 0, 0, 0, focal },
+                        { 0, 0, -1 / tx, 0 }
+                    };
+                }
+
+                WriteVisionNpz(path,
+                    MatToDouble2D(K1), MatToDouble2D(D1),
+                    MatToDouble2D(K2), MatToDouble2D(D2),
+                    MatToDouble2D(R), MatToDouble1D(T),
+                    r1, r2, p1, p2, q,
+                    width, height, rectWidth, rectHeight, 180, rectifiedRotation);
+                info = string.Format(
+                    "视觉 NPZ 已保存: {0}；双目 RMS={1:F3} px；有效 {2}/{3} 对；right_rotation=180°；rectified_size={4}x{5}；rectified_rotation={6}°",
+                    path, stereoRms, objPoints.Count, grayL.Count, rectWidth, rectHeight, rectifiedRotation);
+            }
+            finally
+            {
+                ReleasePointLists(objPoints, imgL);
+                ReleasePointLists(imgR, new List<Mat>());
+                K1.Dispose(); D1.Dispose(); K2.Dispose(); D2.Dispose();
+                R.Dispose(); T.Dispose(); E.Dispose(); F.Dispose();
+            }
+        }
+
+        private static void DisposeArray(Mat[] mats)
+        {
+            if (mats == null) return;
+            foreach (Mat m in mats) if (m != null) m.Dispose();
+        }
+
+        private static bool FindBoardAccuracy(Mat gray, int cols, int rows, out Point2f[] corners)
+        {
+            corners = null;
+            Point2f[] found;
+            bool ok = Cv2.FindChessboardCornersSB(gray, new Size(cols, rows), out found,
+                ChessboardFlags.NormalizeImage | ChessboardFlags.Accuracy);
+            if (!ok || found == null || found.Length != cols * rows) return false;
+            if (found[0].Y > found[found.Length - 1].Y) Array.Reverse(found);
+            corners = found;
+            return true;
+        }
+
+        // ch: 导出视觉程序的 NPZ 双目标定格式。
+        // 视觉约定: 右相机原图先旋转 180°; 若校正后基线在竖直方向,
+        // 再把校正图旋转 90° (rectified_size = [height, width])。
+        private static double[,] MulMat3(double[,] a, double[,] b)
+        {
+            double[,] c = new double[3, 3];
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    for (int k = 0; k < 3; k++) c[i, j] += a[i, k] * b[k, j];
+            return c;
+        }
+
+        private static double[,] Transpose3(double[,] a)
+        {
+            double[,] b = new double[3, 3];
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++) b[i, j] = a[j, i];
+            return b;
+        }
+
+        private static double[,] ProjectionFromK(double[,] k, double tx)
+        {
+            double[,] p = new double[3, 4];
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++) p[i, j] = k[i, j];
+            p[0, 3] = tx;
+            return p;
+        }
+
+        private static void WriteVisionNpz(string path,
+            double[,] k1, double[,] d1, double[,] k2, double[,] d2,
+            double[,] r, double[] t, double[,] r1, double[,] r2,
+            double[,] p1, double[,] p2, double[,] q,
+            int width, int height, int rectWidth, int rectHeight,
+            long rightRotation, long rectifiedRotation)
+        {
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".npz";
+            try
+            {
+                using (FileStream fs = new FileStream(temp, FileMode.Create, FileAccess.Write))
+                using (ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Create))
+                {
+                    WriteDouble2D(zip, "k1.npy", k1);
+                    WriteDouble2D(zip, "d1.npy", d1);
+                    WriteDouble2D(zip, "k2.npy", k2);
+                    WriteDouble2D(zip, "d2.npy", d2);
+                    WriteDouble2D(zip, "r.npy", r);
+                    WriteDouble2D(zip, "t.npy", ToColumn(t));
+                    WriteDouble2D(zip, "r1.npy", r1);
+                    WriteDouble2D(zip, "r2.npy", r2);
+                    WriteDouble2D(zip, "p1.npy", p1);
+                    WriteDouble2D(zip, "p2.npy", p2);
+                    WriteDouble2D(zip, "q.npy", q);
+                    WriteInt64Array(zip, "size.npy", new long[] { width, height });
+                    WriteInt64Array(zip, "rectified_size.npy", new long[] { rectWidth, rectHeight });
+                    WriteInt64Scalar(zip, "right_rotation_degrees.npy", rightRotation);
+                    WriteInt64Scalar(zip, "rectified_rotation_degrees.npy", rectifiedRotation);
+                }
+                if (File.Exists(path)) File.Replace(temp, path, path + ".bak");
+                else File.Move(temp, path);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
+        private static double[,] ToColumn(double[] a)
+        {
+            double[,] b = new double[a.Length, 1];
+            for (int i = 0; i < a.Length; i++) b[i, 0] = a[i];
+            return b;
+        }
+
+        private static void WriteDouble2D(ZipArchive zip, string name, double[,] a)
+        {
+            WriteNpy(zip, name, "<f8", new[] { a.GetLength(0), a.GetLength(1) }, delegate(BinaryWriter w)
+            {
+                for (int i = 0; i < a.GetLength(0); i++)
+                    for (int j = 0; j < a.GetLength(1); j++) w.Write(a[i, j]);
+            });
+        }
+
+        private static void WriteInt64Array(ZipArchive zip, string name, long[] a)
+        {
+            WriteNpy(zip, name, "<i8", new[] { a.Length }, delegate(BinaryWriter w)
+            {
+                for (int i = 0; i < a.Length; i++) w.Write(a[i]);
+            });
+        }
+
+        private static void WriteInt64Scalar(ZipArchive zip, string name, long value)
+        {
+            WriteNpy(zip, name, "<i8", new int[0], delegate(BinaryWriter w) { w.Write(value); });
+        }
+
+        private static void WriteNpy(ZipArchive zip, string name, string descr, int[] shape, Action<BinaryWriter> write)
+        {
+            ZipArchiveEntry entry = zip.CreateEntry(name, CompressionLevel.Optimal);
+            using (Stream stream = entry.Open())
+            {
+                string shapeText;
+                if (shape.Length == 0) shapeText = "()";
+                else if (shape.Length == 1) shapeText = "(" + shape[0] + ",)";
+                else shapeText = "(" + shape[0] + ", " + shape[1] + ")";
+                string dict = "{'descr': '" + descr + "', 'fortran_order': False, 'shape': " + shapeText + ", }";
+                int total = 10 + dict.Length + 1;
+                int pad = (16 - total % 16) % 16;
+                byte[] header = Encoding.ASCII.GetBytes(dict + new string(' ', pad) + "\n");
+                stream.Write(new byte[] { 0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y', 1, 0 }, 0, 8);
+                byte[] length = BitConverter.GetBytes((ushort)header.Length);
+                stream.Write(length, 0, 2);
+                stream.Write(header, 0, header.Length);
+                using (BinaryWriter writer = new BinaryWriter(stream, Encoding.ASCII, true))
+                {
+                    write(writer);
+                }
+            }
         }
 
         // ch: 保存标定结果到 YAML 文件
