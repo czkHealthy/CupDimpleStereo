@@ -437,6 +437,7 @@ namespace CupDimpleStereo
                 }
 
                 double[,] r1, r2, p1, p2, q;
+                Rect roi1, roi2;
                 using (OutputArray oR1 = OutputArray.Create(new Mat()))
                 using (OutputArray oR2 = OutputArray.Create(new Mat()))
                 using (OutputArray oP1 = OutputArray.Create(new Mat()))
@@ -445,7 +446,7 @@ namespace CupDimpleStereo
                 {
                     Cv2.StereoRectify(K1, D1, K2, D2, imageSize, R, T,
                         oR1, oR2, oP1, oP2, oQ,
-                        StereoRectificationFlags.None, 0.0, imageSize);
+                        StereoRectificationFlags.None, 0.0, imageSize, out roi1, out roi2);
                     r1 = MatToDouble2D(oR1.GetMat());
                     r2 = MatToDouble2D(oR2.GetMat());
                     p1 = MatToDouble2D(oP1.GetMat());
@@ -456,12 +457,14 @@ namespace CupDimpleStereo
                 int width = imageSize.Width;
                 int height = imageSize.Height;
                 int rectWidth = width, rectHeight = height;
-                int rectifiedRotation = 0;
+                bool turned = false;
                 if (Math.Abs(p2[1, 3]) > Math.Abs(p2[0, 3]))
                 {
                     rectWidth = height;
                     rectHeight = width;
-                    rectifiedRotation = 270;
+                    turned = true;
+                    roi1 = new Rect(0, 0, 0, 0);
+                    roi2 = new Rect(0, 0, 0, 0);
                     double[,] turn = new double[3, 3] { { 0, -1, 0 }, { 1, 0, 0 }, { 0, 0, 1 } };
                     double focal = p1[0, 0];
                     if (!(focal > 0))
@@ -496,11 +499,15 @@ namespace CupDimpleStereo
                     MatToDouble2D(K1), MatToDouble2D(D1),
                     MatToDouble2D(K2), MatToDouble2D(D2),
                     MatToDouble2D(R), MatToDouble1D(T),
+                    MatToDouble2D(E), MatToDouble2D(F),
                     r1, r2, p1, p2, q,
-                    width, height, rectWidth, rectHeight, 180, rectifiedRotation);
+                    roi1, roi2,
+                    width, height, rectWidth, rectHeight,
+                    cols, rows, squareMm, 180);
                 info = string.Format(
-                    "视觉 NPZ 已保存: {0}；双目 RMS={1:F3} px；有效 {2}/{3} 对；right_rotation=180°；rectified_size={4}x{5}；rectified_rotation={6}°",
-                    path, stereoRms, objPoints.Count, grayL.Count, rectWidth, rectHeight, rectifiedRotation);
+                    "视觉 NPZ 已保存: {0}；双目 RMS={1:F3} px；有效 {2}/{3} 对；right_rotation=180°；rectified_size={4}x{5}{6}",
+                    path, stereoRms, objPoints.Count, grayL.Count, rectWidth, rectHeight,
+                    turned ? "（上下基线已旋转 90°）" : "");
             }
             finally
             {
@@ -560,10 +567,11 @@ namespace CupDimpleStereo
 
         private static void WriteVisionNpz(string path,
             double[,] k1, double[,] d1, double[,] k2, double[,] d2,
-            double[,] r, double[] t, double[,] r1, double[,] r2,
-            double[,] p1, double[,] p2, double[,] q,
+            double[,] r, double[] t, double[,] e, double[,] f,
+            double[,] r1, double[,] r2, double[,] p1, double[,] p2, double[,] q,
+            Rect roi1, Rect roi2,
             int width, int height, int rectWidth, int rectHeight,
-            long rightRotation, long rectifiedRotation)
+            int patternCols, int patternRows, double squareMm, long rightRotation)
         {
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".npz";
             try
@@ -571,21 +579,26 @@ namespace CupDimpleStereo
                 using (FileStream fs = new FileStream(temp, FileMode.Create, FileAccess.Write))
                 using (ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Create))
                 {
+                    WriteInt64Array(zip, "size.npy", new long[] { width, height });
                     WriteDouble2D(zip, "k1.npy", k1);
                     WriteDouble2D(zip, "d1.npy", d1);
                     WriteDouble2D(zip, "k2.npy", k2);
                     WriteDouble2D(zip, "d2.npy", d2);
                     WriteDouble2D(zip, "r.npy", r);
                     WriteDouble2D(zip, "t.npy", ToColumn(t));
+                    WriteDouble2D(zip, "e.npy", e);
+                    WriteDouble2D(zip, "f.npy", f);
                     WriteDouble2D(zip, "r1.npy", r1);
                     WriteDouble2D(zip, "r2.npy", r2);
                     WriteDouble2D(zip, "p1.npy", p1);
                     WriteDouble2D(zip, "p2.npy", p2);
                     WriteDouble2D(zip, "q.npy", q);
-                    WriteInt64Array(zip, "size.npy", new long[] { width, height });
+                    WriteInt64Array(zip, "roi1.npy", new long[] { roi1.X, roi1.Y, roi1.Width, roi1.Height });
+                    WriteInt64Array(zip, "roi2.npy", new long[] { roi2.X, roi2.Y, roi2.Width, roi2.Height });
                     WriteInt64Array(zip, "rectified_size.npy", new long[] { rectWidth, rectHeight });
+                    WriteInt64Array(zip, "pattern.npy", new long[] { patternCols, patternRows });
+                    WriteDoubleScalar(zip, "square_mm.npy", squareMm);
                     WriteInt64Scalar(zip, "right_rotation_degrees.npy", rightRotation);
-                    WriteInt64Scalar(zip, "rectified_rotation_degrees.npy", rectifiedRotation);
                 }
                 if (File.Exists(path)) File.Replace(temp, path, path + ".bak");
                 else File.Move(temp, path);
@@ -623,6 +636,11 @@ namespace CupDimpleStereo
         private static void WriteInt64Scalar(ZipArchive zip, string name, long value)
         {
             WriteNpy(zip, name, "<i8", new int[0], delegate(BinaryWriter w) { w.Write(value); });
+        }
+
+        private static void WriteDoubleScalar(ZipArchive zip, string name, double value)
+        {
+            WriteNpy(zip, name, "<f8", new int[0], delegate(BinaryWriter w) { w.Write(value); });
         }
 
         private static void WriteNpy(ZipArchive zip, string name, string descr, int[] shape, Action<BinaryWriter> write)
