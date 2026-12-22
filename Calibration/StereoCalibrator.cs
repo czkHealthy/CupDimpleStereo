@@ -445,7 +445,7 @@ namespace CupDimpleStereo
                 {
                     Cv2.StereoRectify(K1, D1, K2, D2, imageSize, R, T,
                         oR1, oR2, oP1, oP2, oQ,
-                        StereoRectificationFlags.None, 0.0, new Size?());
+                        StereoRectificationFlags.None, 0.0, imageSize);
                     r1 = MatToDouble2D(oR1.GetMat());
                     r2 = MatToDouble2D(oR2.GetMat());
                     p1 = MatToDouble2D(oP1.GetMat());
