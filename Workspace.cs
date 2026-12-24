@@ -433,6 +433,7 @@ namespace CupDimpleStereo
 
         private static NumericUpDown LengthInput() { return MakeNumeric(-9999,9999,0.01m,6); }
         private static NumericUpDown AngleInput() { return MakeNumeric(-180,180,0.01m,6); }
+        private static NumericUpDown PixelInput() { return MakeNumeric(0,100000,0.01m,6); }
 
         private static void Triple(TableLayoutPanel t, string name, NumericUpDown a, NumericUpDown b, NumericUpDown c)
         {
@@ -509,6 +510,14 @@ namespace CupDimpleStereo
             Full(t,Caption("眼在手时，请填写验证点对应的末端位姿。眼在手外时只需填写相机坐标。",Muted),54);
             Triple(t,"验证末端    X   /   Y   /   Z   ·   mm    与采集使用同一坐标系",m_numVerifyPoseX=LengthInput(),m_numVerifyPoseY=LengthInput(),m_numVerifyPoseZ=LengthInput());
             Triple(t,"验证末端    A   /   B   /   C   ·   °",m_numVerifyPoseA=AngleInput(),m_numVerifyPoseB=AngleInput(),m_numVerifyPoseC=AngleInput());
+            m_btnVerifyReadPose = ActionButton("读取当前末端位姿（SDK）",OnVerifyReadPose);
+            Full(t,m_btnVerifyReadPose,44);
+            Full(t,Caption("目标像素（原始左右图，右图不旋转）：左 U / V  ·  右 U / V  ·  px",Muted),30);
+            Full(t,Strip(m_numVerifyPixelLx=PixelInput(),m_numVerifyPixelLy=PixelInput(),
+                m_numVerifyPixelRx=PixelInput(),m_numVerifyPixelRy=PixelInput()),34);
+            m_btnVerifyPixels = ActionButton("像素 → 基座（使用上方末端位姿）",OnVerifyPixels);
+            Full(t,m_btnVerifyPixels,44);
+            Full(t,Caption("或输入左相机坐标系下的三维点进行变换验证：",Muted),30);
             Triple(t,"相机原始坐标    Xc   /   Yc   /   Zc   ·   mm",m_numVfyX=LengthInput(),m_numVfyY=LengthInput(),m_numVfyZ=LengthInput());
             m_btnHeVerify = ActionButton("变换到基座系",OnHeVerify);
             Full(t,Strip(m_btnHeVerify,ActionButton("独立参考点 CSV…",OnReference)),46);
@@ -532,7 +541,8 @@ namespace CupDimpleStereo
             AddRow(t,"位置显示",m_cmbHeDecTrans);
             AddRow(t,"角度显示",m_cmbHeDecRot);
             Full(t,Caption("小数位只控制显示。采集保留输入值，不额外取整。",Muted),40);
-            foreach (var n in new[] {m_numVerifyPoseX,m_numVerifyPoseY,m_numVerifyPoseZ,m_numVerifyPoseA,m_numVerifyPoseB,m_numVerifyPoseC,m_numVfyX,m_numVfyY,m_numVfyZ})
+            foreach (var n in new[] {m_numVerifyPoseX,m_numVerifyPoseY,m_numVerifyPoseZ,m_numVerifyPoseA,m_numVerifyPoseB,m_numVerifyPoseC,
+                m_numVfyX,m_numVfyY,m_numVfyZ,m_numVerifyPixelLx,m_numVerifyPixelLy,m_numVerifyPixelRx,m_numVerifyPixelRy})
                 n.ValueChanged += delegate { m_lblHeVerify.Text = "等待验证"; };
             m_scene.SelectedIndexChanged += delegate { RefreshPoses(); UpdateHeStatus(); };
             m_cmbHandEyeCam.SelectedIndexChanged += delegate { RefreshPoses(); UpdateHeStatus(); ArrangePreview(); };

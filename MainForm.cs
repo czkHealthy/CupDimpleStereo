@@ -67,9 +67,11 @@ namespace CupDimpleStereo
         private NumericUpDown m_numRobotToolA, m_numRobotToolB, m_numRobotToolC;
         private DataGridView m_lstHePoses;
         private Button m_btnHeReadPose, m_btnHeCapture, m_btnHeDelete, m_btnHeClear, m_btnHeSolve, m_btnHeSave, m_btnHeLoad, m_btnHeVerify;
+        private Button m_btnVerifyReadPose, m_btnVerifyPixels;
         private Label m_lblHeStatus, m_lblHeVerify;
         private NumericUpDown m_numVerifyPoseX, m_numVerifyPoseY, m_numVerifyPoseZ, m_numVerifyPoseA, m_numVerifyPoseB, m_numVerifyPoseC;
         private NumericUpDown m_numVfyX, m_numVfyY, m_numVfyZ;
+        private NumericUpDown m_numVerifyPixelLx, m_numVerifyPixelLy, m_numVerifyPixelRx, m_numVerifyPixelRy;
         private Dictionary<string, HandEyeResult> m_handEye = new Dictionary<string, HandEyeResult>();
         private List<HandEyePoseRecord> m_hePoses = new List<HandEyePoseRecord>();
 
@@ -1449,6 +1451,50 @@ namespace CupDimpleStereo
             }
         }
 
+        // ch: 手眼验证/像素目标共用: 左相机点 -> [末端 ->] 基座系点
+        private static void TransformCameraPointToBase(HandEyeResult he, string caseType, double[] cameraPoint,
+            double[] verifyPose, out double[] toolPoint, out double[] basePoint)
+        {
+            toolPoint = null;
+            basePoint = new double[3];
+            if (caseType == HandEyeCalibrator.CaseEyeInHand)
+            {
+                // P_base = B_verify · X · P_cam
+                toolPoint = new double[3];
+                HandEyeCalibrator.TransformPoint(he.R, he.T, cameraPoint, toolPoint);
+                double[,] baseR = new double[3, 3];
+                double[] baseT = { verifyPose[0], verifyPose[1], verifyPose[2] };
+                HandEyeCalibrator.EulerToR(verifyPose[3], verifyPose[4], verifyPose[5], baseR);
+                HandEyeCalibrator.TransformPoint(baseR, baseT, toolPoint, basePoint);
+            }
+            else
+            {
+                // P_base = X · P_cam
+                HandEyeCalibrator.TransformPoint(he.R, he.T, cameraPoint, basePoint);
+            }
+        }
+
+        private static bool IsFinitePoint(double[] p)
+        {
+            return p != null && p.Length == 3 &&
+                !double.IsNaN(p[0]) && !double.IsInfinity(p[0]) &&
+                !double.IsNaN(p[1]) && !double.IsInfinity(p[1]) &&
+                !double.IsNaN(p[2]) && !double.IsInfinity(p[2]);
+        }
+
+        private double[] ReadVerifyPoseFields()
+        {
+            return new[]
+            {
+                (double)m_numVerifyPoseX.Value,
+                (double)m_numVerifyPoseY.Value,
+                (double)m_numVerifyPoseZ.Value,
+                (double)m_numVerifyPoseA.Value,
+                (double)m_numVerifyPoseB.Value,
+                (double)m_numVerifyPoseC.Value
+            };
+        }
+
         // ch: 验证:输入相机系点 → 输出基座系点(按当前选中场景)
         private void OnHeVerify(object sender, EventArgs e)
         {
@@ -1462,27 +1508,168 @@ namespace CupDimpleStereo
                 return;
             }
             double[] p = { (double)m_numVfyX.Value, (double)m_numVfyY.Value, (double)m_numVfyZ.Value };
-            double[] pb = new double[3];
-            if (caseType == HandEyeCalibrator.CaseEyeInHand)
+            double[] toolPoint, pb;
+            TransformCameraPointToBase(he, caseType, p, ReadVerifyPoseFields(), out toolPoint, out pb);
+            if (!IsFinitePoint(pb))
             {
-                // P_base = B_verify · X · P_cam
-                double[] tmpT = new double[3];
-                HandEyeCalibrator.TransformPoint(he.R, he.T, p, tmpT);
-                double[,] BR = new double[3, 3];
-                double[] BT = new double[3];
-                HandEyeCalibrator.EulerToR(
-                    (double)m_numVerifyPoseA.Value, (double)m_numVerifyPoseB.Value, (double)m_numVerifyPoseC.Value, BR);
-                BT[0] = (double)m_numVerifyPoseX.Value;
-                BT[1] = (double)m_numVerifyPoseY.Value;
-                BT[2] = (double)m_numVerifyPoseZ.Value;
-                HandEyeCalibrator.TransformPoint(BR, BT, tmpT, pb);
-            }
-            else
-            {
-                // P_base = X · P_cam
-                HandEyeCalibrator.TransformPoint(he.R, he.T, p, pb);
+                m_lblHeVerify.Text = "变换结果无效";
+                return;
             }
             m_lblHeVerify.Text = string.Format("基座   ({0:F6}, {1:F6}, {2:F6}) mm", pb[0], pb[1], pb[2]);
+        }
+
+        // ch: 与手眼采集同一套 SDK 读取逻辑，直接读取当前末端位姿填入验证位姿
+        private async void OnVerifyReadPose(object sender, EventArgs e)
+        {
+            string host = m_txtRobotHost.Text.Trim();
+            int port = (int)m_numRobotPort.Value;
+            int timeoutMs = Math.Max(200, m_cfg.RobotTimeoutMs);
+            if (host.Length == 0)
+            {
+                Log("请先填写机械臂 IP");
+                return;
+            }
+
+            bool useTool = m_chkRobotUseTool.Checked;
+            double toolX = (double)m_numRobotToolX.Value;
+            double toolY = (double)m_numRobotToolY.Value;
+            double toolZ = (double)m_numRobotToolZ.Value;
+            double toolA = (double)m_numRobotToolA.Value;
+            double toolB = (double)m_numRobotToolB.Value;
+            double toolC = (double)m_numRobotToolC.Value;
+
+            BeginWork("正在读取当前末端位姿…");
+            m_btnVerifyReadPose.Enabled = false;
+            m_btnVerifyPixels.Enabled = false;
+            SetStatus("正在读取示教器位姿...");
+            try
+            {
+                Log(string.Format("正在读取钱江直角位姿: {0}:{1}, 指令 @C2&", host, port));
+                QjCartesianPose e0Pose = await Task.Run(() =>
+                    QjRobotClient.ReadCurrentCartesian(host, port, timeoutMs));
+                if (IsDisposed || Disposing) return;
+
+                QjCartesianPose pose = e0Pose;
+                string frameName = "E0/法兰";
+                if (useTool)
+                {
+                    pose = QjRobotClient.ComposeToolToBase(e0Pose,
+                        toolX, toolY, toolZ, toolA, toolB, toolC);
+                    frameName = "E1工具";
+                    Log(string.Format(CultureInfo.InvariantCulture,
+                        "C2原始E0位姿: XYZ=({0:0.000000},{1:0.000000},{2:0.000000})mm, ABC=({3:0.000000},{4:0.000000},{5:0.000000})deg",
+                        e0Pose.X, e0Pose.Y, e0Pose.Z, e0Pose.A, e0Pose.B, e0Pose.C));
+                }
+
+                if (Math.Abs(pose.X) > 9999 || Math.Abs(pose.Y) > 9999 || Math.Abs(pose.Z) > 9999)
+                    throw new InvalidDataException("末端超出输入范围，未填入");
+                m_numVerifyPoseX.Value = ClampNum(m_numVerifyPoseX, (decimal)pose.X);
+                m_numVerifyPoseY.Value = ClampNum(m_numVerifyPoseY, (decimal)pose.Y);
+                m_numVerifyPoseZ.Value = ClampNum(m_numVerifyPoseZ, (decimal)pose.Z);
+                m_numVerifyPoseA.Value = ClampNum(m_numVerifyPoseA, (decimal)NormalizeAngleDeg(pose.A));
+                m_numVerifyPoseB.Value = ClampNum(m_numVerifyPoseB, (decimal)NormalizeAngleDeg(pose.B));
+                m_numVerifyPoseC.Value = ClampNum(m_numVerifyPoseC, (decimal)NormalizeAngleDeg(pose.C));
+                Log(string.Format(CultureInfo.InvariantCulture,
+                    "{0}位姿读取成功: XYZ=({1:0.000000},{2:0.000000},{3:0.000000})mm, ABC=({4:0.000000},{5:0.000000},{6:0.000000})deg",
+                    frameName, pose.X, pose.Y, pose.Z, pose.A, pose.B, pose.C));
+                Notice(frameName + "验证位姿已读取，请核对示教器后点击“像素 → 基座”");
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    Notice("读取失败，输入框保留旧值，请重新核对  " + ex.Message);
+                }
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    EndWork();
+                    m_btnVerifyReadPose.Enabled = true;
+                    m_btnVerifyPixels.Enabled = true;
+                }
+            }
+        }
+
+        // ch: 左右原始像素 -> 左相机三维点 -> 末端 -> 基座（使用验证页当前末端位姿）
+        private void OnVerifyPixels(object sender, EventArgs e)
+        {
+            string caseType = m_scene.SelectedIndex == 0
+                ? HandEyeCalibrator.CaseEyeInHand
+                : HandEyeCalibrator.CaseEyeToHand;
+            HandEyeResult he;
+            if (!m_handEye.TryGetValue(caseType, out he) || he == null || !he.Valid)
+            {
+                m_lblHeVerify.Text = "请先求解手眼变换";
+                Log("像素目标计算失败: 请先求解手眼变换");
+                return;
+            }
+            if (m_cmbHandEyeCam.SelectedIndex != 0 || (he.Camera >= 0 && he.Camera != 0))
+            {
+                const string msg = "像素目标在左相机坐标系，请选择左相机手眼结果";
+                m_lblHeVerify.Text = msg;
+                Log("像素目标计算失败: 当前手眼结果不是左相机");
+                return;
+            }
+            if (m_calib == null || m_calib.K1 == null || m_calib.K1.Empty() ||
+                m_calib.D1 == null || m_calib.D1.Empty() ||
+                m_calib.K2 == null || m_calib.K2.Empty() ||
+                m_calib.D2 == null || m_calib.D2.Empty() ||
+                m_calib.R == null || m_calib.R.Empty() ||
+                m_calib.T == null || m_calib.T.Empty())
+            {
+                const string msg = "请先完成或加载双目标定（calib.yml）";
+                m_lblHeVerify.Text = msg;
+                Log("像素目标计算失败: 缺少完整双目标定参数");
+                return;
+            }
+
+            Point2d l = new Point2d((double)m_numVerifyPixelLx.Value, (double)m_numVerifyPixelLy.Value);
+            Point2d r = new Point2d((double)m_numVerifyPixelRx.Value, (double)m_numVerifyPixelRy.Value);
+            Point3d cameraPoint;
+            if (!StereoCalibrator.TriangulatePoint(l, r, m_calib, out cameraPoint))
+            {
+                const string msg = "三角化失败，请检查左右像素和标定参数";
+                m_lblHeVerify.Text = msg;
+                Log("像素目标计算失败: " + msg);
+                return;
+            }
+            double[] pCam = { cameraPoint.X, cameraPoint.Y, cameraPoint.Z };
+            double[] verifyPose = ReadVerifyPoseFields();
+            double[] pTool, pBase;
+            try
+            {
+                TransformCameraPointToBase(he, caseType, pCam, verifyPose, out pTool, out pBase);
+            }
+            catch (Exception ex)
+            {
+                m_lblHeVerify.Text = "变换失败";
+                Log("像素目标变换失败: " + ex.Message);
+                return;
+            }
+            if (!IsFinitePoint(pCam) || !IsFinitePoint(pBase) || (pTool != null && !IsFinitePoint(pTool)))
+            {
+                const string msg = "计算结果无效";
+                m_lblHeVerify.Text = msg;
+                Log("像素目标计算失败: " + msg);
+                return;
+            }
+
+            Log(string.Format(CultureInfo.InvariantCulture,
+                "目标像素: 左=({0:F3},{1:F3}) 右=({2:F3},{3:F3}) px -> 左相机=({4:F6},{5:F6},{6:F6}) mm",
+                l.X, l.Y, r.X, r.Y, pCam[0], pCam[1], pCam[2]));
+            if (pTool != null)
+            {
+                Log(string.Format(CultureInfo.InvariantCulture,
+                    "手眼变换: 末端=({0:F6},{1:F6},{2:F6}) mm；验证末端=({3:F6},{4:F6},{5:F6}) mm, ABC=({6:F6},{7:F6},{8:F6}) deg",
+                    pTool[0], pTool[1], pTool[2],
+                    verifyPose[0], verifyPose[1], verifyPose[2], verifyPose[3], verifyPose[4], verifyPose[5]));
+            }
+            Log(string.Format(CultureInfo.InvariantCulture,
+                "目标基座坐标: ({0:F6}, {1:F6}, {2:F6}) mm", pBase[0], pBase[1], pBase[2]));
+            m_lblHeVerify.Text = string.Format(CultureInfo.InvariantCulture,
+                "基座   ({0:F6}, {1:F6}, {2:F6}) mm", pBase[0], pBase[1], pBase[2]);
         }
 
         #endregion
