@@ -15,7 +15,9 @@
 
 - **设备**：海康 GigE / USB3 相机枚举、按 SN 绑定左右相机、软触发/连续采集、曝光/增益、实时预览、测试图。
 - **相机标定**：棋盘格单目内参、双目内外参、Q 矩阵、R1/P1/R2/P2 校正参数、立体校正预览、已有图片离线复算；可导出校正图、按视觉约定导出 `stereo_*.npz`、输入左右像素三角化到原始左相机坐标。
-- **手眼标定**：眼在手 / 眼在手外；TSAI/PARK/HORAUD/ANDREFF/DANIILIDIS 及自动多初值；整板三维 / 联合重投影 / 闭式三种目标；留一验证；独立参考点 CSV 验证；变换验证支持相机三维点或左右像素，并可直接用 SDK 读取当前末端位姿计算目标基座坐标。
+- **手眼标定**支持眼在手、眼在手外，提供 TSAI、PARK、HORAUD、ANDREFF、DANIILIDIS 五种初值及自动比较，支持闭式求解、整板三维优化、联合重投影和留一验证。
+- **变换验证**按安装方式和相机显示可用输入。可用相机 XYZ 或双目原图像素计算基座坐标，用独立参考点 CSV 批量验证。
+- **按实测 XYZ 筛选组合**适用于眼在手的左相机。程序从 5 至 26 条已勾选记录中推荐组合，同时显示目标误差、留一 RMS、最大漂移和重投影误差。
 - **机器人**：钱江控制器只读 C2 直角坐标，E0 法兰 / E1 工具偏移合成。
 - **数据**：OpenCV YAML（`calib.yml`、`mono.yml`、`handeye.yml`）和含角点的位姿记录（`handeye_poses.yml`）。
 - **自检**：`--selftest` 合成数据自检；`--audit` 只读复算已有位姿。
@@ -37,10 +39,20 @@
 
 运行前需要安装海康 MVS 客户端和相机驱动，并确认相机能在 MVS 中正常预览。`restore-libs.ps1` 会从本机 MVS 安装目录复制 `MvCameraControl.Net.dll`，并从 nuget.org 下载 OpenCvSharp 4.13.0.20260627。
 
+## 已有手眼数据，怎样用一个实测点筛选？
+
+1. 在 **手眼标定 → 变换验证** 中选择 **眼在手、左相机、双目像素**。确认双目标定已加载，勾选同一相机、同一工具和同一标定板的有效记录。
+2. 填写同一次拍照的左右原图像素和末端位姿。点 **记住像素与位姿** 后，下次打开程序、四个像素框全为零时可以复用这组观测。
+3. 点 **按实测 XYZ 筛选组合**，核对窗口顶部的像素和位姿，输入独立测得的基座 X、Y、Z（mm），点 **开始筛选**。
+4. 选择方案并点 **应用选中组合（暂不保存）**。用未参与筛选的目标点和实际使用的末端姿态复核，确认后点 **保存结果**。
+
+单次筛选使用一个点的一次观测。推荐方案兼顾该点的三维误差与组合稳定性。倾斜拍摄时的精度需要另行验证。
+
 ## 文档
 
 - **[新手图文说明](新手图文说明.md)**：完全新手向，带界面截图、编号标注、最短操作流程和常见错误。
 - **[详细使用说明](使用说明.md)**：环境、编译部署、界面逐项说明、操作流程、文件格式、命令行、精度验收、故障排查、程序结构。
+- **[手眼组合筛选](docs/手眼组合筛选.md)** 介绍输入准备、推荐规则、结果示例、恢复勾选和多姿态复核。
 - [第三方组件与许可](THIRD_PARTY_NOTICES.md)。
 
 ## 运行环境
@@ -61,16 +73,19 @@
 ├─ AppConfig.cs                 # config.xml
 ├─ Program.cs                   # 入口；--selftest / --audit
 ├─ MainForm.cs                  # 设备、相机标定、日志
-├─ Workspace.cs                 # 手眼标定界面
+├─ Workspace.cs                 # 手眼标定界面与动态变换验证
+├─ SelectionForm.cs             # 参考点、组合筛选窗口与应用
 ├─ Camera/CameraManager.cs      # MVS 封装
 ├─ Imaging/FrameConverter.cs
 ├─ Robot/QjRobotClient.cs       # 钱江只读位姿
 ├─ Calibration/
 │  ├─ StereoCalibrator.cs
 │  ├─ HandEyeCalibrator.cs
-│  └─ HandEyePrecision.cs
+│  ├─ HandEyePrecision.cs
+│  └─ HandEyeSelection.cs       # 组合初筛、精算和留一复核
 ├─ libs/                        # 第三方 DLL（本仓库默认不含二进制）
-├─ docs/images/                 # 新手图文说明的截图
+├─ docs/手眼组合筛选.md
+├─ docs/images/                 # 操作说明配图
 ├─ 使用说明.md
 ├─ 新手图文说明.md
 ├─ LICENSE
@@ -78,7 +93,7 @@
 └─ build.cmd
 ```
 
-运行时数据（`config.xml`、`calib.yml`、`mono.yml`、`handeye.yml`、`handeye_poses.yml`、`CalibImages/`、`HandEyeImages/`）位于**可执行文件所在目录**，Debug 和 Release 的数据相互独立。程序不写日志文件；日志只在界面内。
+运行时数据（`config.xml`、`calib.yml`、`mono.yml`、`handeye.yml`、`handeye_poses.yml`、`handeye_reference.txt`、`CalibImages/`、`HandEyeImages/`）位于**可执行文件所在目录**，Debug 和 Release 的数据相互独立。程序不写日志文件；日志只在界面内。
 
 ## 自检
 
@@ -99,7 +114,7 @@
 
 ## 数据与安全
 
-- 标定/YAML 文件通常包含现场相机序列号、工具偏移、机器人 IP 和工件布局；这些文件不提交到仓库，如需分享请先脱敏。
+- 配置、标定文件和 `handeye_reference.txt` 可能包含设备标识、工具偏移或现场位姿。请在本地保管，分享前先脱敏。
 - 海康 MVS SDK 的 `MvCameraControl.Net.dll` 属于厂商商业 SDK，本仓库不包含，请自行安装 MVS 并遵守其许可。
 - 程序对机器人只发送状态查询、关闭自动上送和 `@C2&` 读取指令，不发送运动/写参数指令；仍须遵守现场安全规程。
 
