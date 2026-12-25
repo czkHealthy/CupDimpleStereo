@@ -23,7 +23,7 @@ if not exist %OUT% mkdir %OUT%
  -r:libs\OpenCvSharp.dll -r:libs\MvCameraControl.Net.dll ^
  AppConfig.cs Program.cs MainForm.cs Workspace.cs ^
  Camera\CameraManager.cs Imaging\FrameConverter.cs Robot\QjRobotClient.cs ^
- Calibration\StereoCalibrator.cs Calibration\HandEyeCalibrator.cs Calibration\HandEyePrecision.cs
+ Calibration\StereoCalibrator.cs Calibration\HandEyeCalibrator.cs Calibration\HandEyePrecision.cs Calibration\HandEyeSelection.cs SelectionForm.cs
 if errorlevel 1 goto :err
 
 rem Copy runtime dependencies

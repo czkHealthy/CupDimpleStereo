@@ -1294,8 +1294,18 @@ namespace CupDimpleStereo
             Log(text);
         }
 
+        private bool HasStereoParameters()
+        {
+            var data = m_calib;
+            if (data == null) return false;
+            foreach (var m in new[] {data.K1,data.D1,data.K2,data.D2,data.R,data.T})
+                if (m == null || m.Empty()) return false;
+            return true;
+        }
+
         private void UpdateCalibStatus()
         {
+            RefreshVerificationPage();
             ArrangePreview();
             if (m_calib != null && m_calib.IsReady)
             {
@@ -1451,7 +1461,7 @@ namespace CupDimpleStereo
             }
         }
 
-        // ch: 手眼验证/像素目标共用: 左相机点 -> [末端 ->] 基座系点
+        // ch: 手眼验证/像素目标共用: 所选相机点 -> [末端 ->] 基座系点
         private static void TransformCameraPointToBase(HandEyeResult he, string caseType, double[] cameraPoint,
             double[] verifyPose, out double[] toolPoint, out double[] basePoint)
         {
@@ -1484,6 +1494,7 @@ namespace CupDimpleStereo
 
         private double[] ReadVerifyPoseFields()
         {
+            if (Scene == HandEyeCalibrator.CaseEyeToHand) return null;
             return new[]
             {
                 (double)m_numVerifyPoseX.Value,
@@ -1572,7 +1583,7 @@ namespace CupDimpleStereo
                 Log(string.Format(CultureInfo.InvariantCulture,
                     "{0}位姿读取成功: XYZ=({1:0.000000},{2:0.000000},{3:0.000000})mm, ABC=({4:0.000000},{5:0.000000},{6:0.000000})deg",
                     frameName, pose.X, pose.Y, pose.Z, pose.A, pose.B, pose.C));
-                Notice(frameName + "验证位姿已读取，请核对示教器后点击“像素 → 基座”");
+                Notice(frameName + "验证位姿已读取，请核对示教器后进行变换验证");
             }
             catch (Exception ex)
             {
@@ -1612,12 +1623,7 @@ namespace CupDimpleStereo
                 Log("像素目标计算失败: 当前手眼结果不是左相机");
                 return;
             }
-            if (m_calib == null || m_calib.K1 == null || m_calib.K1.Empty() ||
-                m_calib.D1 == null || m_calib.D1.Empty() ||
-                m_calib.K2 == null || m_calib.K2.Empty() ||
-                m_calib.D2 == null || m_calib.D2.Empty() ||
-                m_calib.R == null || m_calib.R.Empty() ||
-                m_calib.T == null || m_calib.T.Empty())
+            if (!HasStereoParameters())
             {
                 const string msg = "请先完成或加载双目标定（calib.yml）";
                 m_lblHeVerify.Text = msg;

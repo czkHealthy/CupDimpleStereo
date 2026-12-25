@@ -220,7 +220,8 @@ namespace CupDimpleStereo
             right.Controls.Add(rail,0,0); right.Controls.Add(progress,0,1); right.Controls.Add(host,0,2);
             m_split.Panel2.Controls.Add(right);
             Polish(m_split);
-            foreach (var b in new[] {m_btnHeSolve,m_btnHeCapture,m_btnApplyParam,m_btnStereo,m_btnHeVerify}) StyleButton(b,true);
+            foreach (var b in new[] {m_btnHeSolve,m_btnHeCapture,m_btnApplyParam,m_btnStereo,m_btnHeVerify,m_btnVerifyPixels}) StyleButton(b,true);
+            RefreshVerificationPage();
             Switch(steps, stepNav, 0);
         }
 
@@ -441,6 +442,111 @@ namespace CupDimpleStereo
             Full(t, Strip(a,b,c),34);
         }
 
+        private TableLayoutPanel verifyGrid;
+        private Label verifyRoute, verifyCoordinates;
+        private Button pixelMode, pointMode;
+        private Control verifyModes, verifyPose, verifyPixels, verifyPoint, verifySelection;
+        private bool preferPixels = true;
+        private int pointCamera;
+        private readonly decimal[,] cameraInputs = new decimal[2,3];
+
+        // Collapse the absolute row too, otherwise the scroll area still includes hidden inputs.
+        private void AddVerifyBlock(Control block, int height)
+        {
+            Full(verifyGrid,block,height);
+            block.Tag = height;
+        }
+
+        private void ShowVerifyBlock(Control block, bool show)
+        {
+            block.Visible = show;
+            verifyGrid.RowStyles[verifyGrid.GetRow(block)].Height = show ? (int)block.Tag : 0;
+        }
+
+        private void BuildVerificationPage(Panel page)
+        {
+            verifyGrid = FormGrid(page);
+            Full(verifyGrid,verifyRoute=Caption("",Accent),32);
+            pixelMode = ActionButton("双目像素",delegate { SetVerificationMode(true); });
+            pointMode = ActionButton("相机 XYZ",delegate { SetVerificationMode(false); });
+            AddVerifyBlock(verifyModes=Strip(pixelMode,pointMode),42);
+
+            var pose = Stack(26,34,26,34,42);
+            pose.Controls.Add(Caption("拍照时的末端位置    X  /  Y  /  Z    ·    mm",Muted),0,0);
+            pose.Controls.Add(Strip(m_numVerifyPoseX=LengthInput(),m_numVerifyPoseY=LengthInput(),m_numVerifyPoseZ=LengthInput()),0,1);
+            pose.Controls.Add(Caption("末端姿态    A  /  B  /  C    ·    °",Muted),0,2);
+            pose.Controls.Add(Strip(m_numVerifyPoseA=AngleInput(),m_numVerifyPoseB=AngleInput(),m_numVerifyPoseC=AngleInput()),0,3);
+            pose.Controls.Add(m_btnVerifyReadPose=ActionButton("读取当前末端位姿（SDK）",OnVerifyReadPose),0,4);
+            AddVerifyBlock(verifyPose=pose,162);
+
+            var pixels = Stack(28,34);
+            pixels.Controls.Add(Strip(Caption("左图    U  /  V    ·    px",Muted),
+                Caption("右图    U  /  V    ·    原图不旋转",Muted)),0,0);
+            pixels.Controls.Add(Strip(m_numVerifyPixelLx=PixelInput(),m_numVerifyPixelLy=PixelInput(),
+                m_numVerifyPixelRx=PixelInput(),m_numVerifyPixelRy=PixelInput()),0,1);
+            AddVerifyBlock(verifyPixels=pixels,62);
+
+            var point = Stack(28,34);
+            point.Controls.Add(verifyCoordinates=Caption("",Muted),0,0);
+            point.Controls.Add(Strip(m_numVfyX=LengthInput(),m_numVfyY=LengthInput(),m_numVfyZ=LengthInput()),0,1);
+            AddVerifyBlock(verifyPoint=point,62);
+            AddVerifyBlock(m_btnVerifyPixels=ActionButton("像素 → 基座",OnVerifyPixels),46);
+            AddVerifyBlock(m_btnHeVerify=ActionButton("相机 XYZ → 基座",OnHeVerify),46);
+            m_lblHeVerify = Caption("等待验证",Accent);
+            m_lblHeVerify.BackColor = Mint;
+            m_lblHeVerify.Padding = new Padding(10,0,8,0);
+            Full(verifyGrid,m_lblHeVerify,58);
+            AddVerifyBlock(verifySelection=Strip(ActionButton("按实测 XYZ 筛选组合",OnSelectTarget),
+                ActionButton("记住像素与位姿",OnRememberTarget)),44);
+            AddVerifyBlock(restorePool=ActionButton("恢复上次筛选前的勾选",OnRestorePool),40);
+            Full(verifyGrid,ActionButton("独立参考点 CSV…",OnReference),42);
+        }
+
+        private void SetVerificationMode(bool pixels)
+        {
+            if (preferPixels == pixels) return;
+            preferPixels = pixels;
+            RefreshVerificationPage();
+        }
+
+        private void RefreshVerificationPage()
+        {
+            bool moving = Scene == HE.CaseEyeInHand;
+            int cameraIndex = m_cmbHandEyeCam.SelectedIndex;
+            if (cameraIndex < 0) return;
+            if (cameraIndex != pointCamera)
+            {
+                // Xc/Yc/Zc are local to each camera. Never relabel a left point as a right point.
+                var inputs = new[] {m_numVfyX,m_numVfyY,m_numVfyZ};
+                for (int i=0; i<inputs.Length; i++)
+                {
+                    cameraInputs[pointCamera,i] = inputs[i].Value;
+                    inputs[i].Value = cameraInputs[cameraIndex,i];
+                }
+                pointCamera = cameraIndex;
+            }
+            bool left = cameraIndex == 0;
+            bool allowPixels = left && HasStereoParameters();
+            bool pixels = allowPixels && preferPixels;
+            string camera = left ? "左相机" : "右相机";
+            verifyGrid.SuspendLayout();
+            verifyRoute.Text = camera + (moving ? "  →  末端  →  基座    ·    与采集使用同一末端坐标系" : "  →  基座    ·    固定相机");
+            verifyCoordinates.Text = camera + "坐标    Xc  /  Yc  /  Zc    ·    mm";
+            ShowVerifyBlock(verifyModes, allowPixels);
+            StyleButton(pixelMode,pixels);
+            StyleButton(pointMode,!pixels);
+            ShowVerifyBlock(verifyPose,moving);
+            ShowVerifyBlock(verifyPixels,pixels);
+            ShowVerifyBlock(verifyPoint,!pixels);
+            ShowVerifyBlock(m_btnVerifyPixels,pixels);
+            ShowVerifyBlock(m_btnHeVerify,!pixels);
+            ShowVerifyBlock(verifySelection,moving && pixels);
+            ShowVerifyBlock(restorePool,moving && pixels && previousPool!=null);
+            m_lblHeVerify.Text = "等待验证";
+            verifyGrid.ResumeLayout(true);
+            steps[2].AutoScrollPosition = Point.Empty;
+        }
+
         private Panel BuildHandEyeTab()
         {
             var page = Page();
@@ -506,23 +612,7 @@ namespace CupDimpleStereo
             Full(t,m_lblHeStatus,100);
             Full(t,Caption("链 RMS 衡量板原点的离散程度。留一 RMS 衡量未参与拟合的整板位置偏差，两者均不能证明绝对精度。",Muted),58);
 
-            t = FormGrid(steps[2]);
-            Full(t,Caption("眼在手时，请填写验证点对应的末端位姿。眼在手外时只需填写相机坐标。",Muted),54);
-            Triple(t,"验证末端    X   /   Y   /   Z   ·   mm    与采集使用同一坐标系",m_numVerifyPoseX=LengthInput(),m_numVerifyPoseY=LengthInput(),m_numVerifyPoseZ=LengthInput());
-            Triple(t,"验证末端    A   /   B   /   C   ·   °",m_numVerifyPoseA=AngleInput(),m_numVerifyPoseB=AngleInput(),m_numVerifyPoseC=AngleInput());
-            m_btnVerifyReadPose = ActionButton("读取当前末端位姿（SDK）",OnVerifyReadPose);
-            Full(t,m_btnVerifyReadPose,44);
-            Full(t,Caption("目标像素（原始左右图，右图不旋转）：左 U / V  ·  右 U / V  ·  px",Muted),30);
-            Full(t,Strip(m_numVerifyPixelLx=PixelInput(),m_numVerifyPixelLy=PixelInput(),
-                m_numVerifyPixelRx=PixelInput(),m_numVerifyPixelRy=PixelInput()),34);
-            m_btnVerifyPixels = ActionButton("像素 → 基座（使用上方末端位姿）",OnVerifyPixels);
-            Full(t,m_btnVerifyPixels,44);
-            Full(t,Caption("或输入左相机坐标系下的三维点进行变换验证：",Muted),30);
-            Triple(t,"相机原始坐标    Xc   /   Yc   /   Zc   ·   mm",m_numVfyX=LengthInput(),m_numVfyY=LengthInput(),m_numVfyZ=LengthInput());
-            m_btnHeVerify = ActionButton("变换到基座系",OnHeVerify);
-            Full(t,Strip(m_btnHeVerify,ActionButton("独立参考点 CSV…",OnReference)),46);
-            m_lblHeVerify = Caption("等待验证",Accent);
-            Full(t,m_lblHeVerify,76);
+            BuildVerificationPage(steps[2]);
 
             t = FormGrid(steps[3]);
             m_txtRobotHost = new TextBox();
@@ -544,8 +634,8 @@ namespace CupDimpleStereo
             foreach (var n in new[] {m_numVerifyPoseX,m_numVerifyPoseY,m_numVerifyPoseZ,m_numVerifyPoseA,m_numVerifyPoseB,m_numVerifyPoseC,
                 m_numVfyX,m_numVfyY,m_numVfyZ,m_numVerifyPixelLx,m_numVerifyPixelLy,m_numVerifyPixelRx,m_numVerifyPixelRy})
                 n.ValueChanged += delegate { m_lblHeVerify.Text = "等待验证"; };
-            m_scene.SelectedIndexChanged += delegate { RefreshPoses(); UpdateHeStatus(); };
-            m_cmbHandEyeCam.SelectedIndexChanged += delegate { RefreshPoses(); UpdateHeStatus(); ArrangePreview(); };
+            m_scene.SelectedIndexChanged += delegate { RefreshVerificationPage(); RefreshPoses(); UpdateHeStatus(); };
+            m_cmbHandEyeCam.SelectedIndexChanged += delegate { RefreshVerificationPage(); RefreshPoses(); UpdateHeStatus(); ArrangePreview(); };
             m_intrinsic.SelectedIndexChanged += delegate { RefreshPoses(); UpdateHeStatus(); };
             return page;
         }

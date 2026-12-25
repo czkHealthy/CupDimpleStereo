@@ -198,6 +198,7 @@ namespace CupDimpleStereo
             public string Report;
             public List<double> Residuals;
             public List<double> Holdout = new List<double>();
+            internal readonly List<HandEyeResult> LeaveOneOut = new List<HandEyeResult>();
         }
 
         private static HandEyeResult Fit(string scene, List<HandEyePoseRecord> poses, Mat k, Mat d,
@@ -263,12 +264,14 @@ namespace CupDimpleStereo
                     }
                     if (!Finite(sq)) throw new InvalidDataException("验证残差无效");
                     run.Holdout.Add(Math.Sqrt(sq/4));
+                    run.LeaveOneOut.Add(fit);
                     total += sq/4;
                 }
                 catch (InvalidDataException ex)
                 {
                     run.Report += "\r\n留一验证不完整，第 " + (i+1) + " 个有效位姿留出后 " + ex.Message;
                     run.Holdout.Clear();
+                    run.LeaveOneOut.Clear();
                     return run;
                 }
                 if (progress != null) progress.Report(i+1);

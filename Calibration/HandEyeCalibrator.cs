@@ -45,6 +45,7 @@ namespace CupDimpleStereo
         public string Frame = "", Serial = "", Source = "";
         public double GridRms = -1, HoldoutRms = -1;
         public bool Valid = false;
+        internal double[] PixelParameters; // 联合精化收敛点，仅用于组合初筛
     }
 
     /// <summary>
@@ -1049,6 +1050,7 @@ namespace CupDimpleStereo
             res.T[0] = x[3]; res.T[1] = x[4]; res.T[2] = x[5];
             ComputeResidual(caseType, records, res);
             res.ReprojectionRmsPx = postRms;
+            res.PixelParameters = x;
             report = string.Format("重投影RMS {0:0.000000}px → {1:0.000000}px,迭代 {2} 次{3}",
                 preRms, postRms, iters, ok ? "" : "(早停,结果可能未收敛)");
             return true;
